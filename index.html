@@ -50,6 +50,7 @@
   .p-chip .t { font-weight:800; font-size:12px; }
   .p-chip .n { color:#aaa; font-size:9px; text-align:center; line-height:1.1; }
   .p-chip .esc { position:absolute; top:-5px; right:-5px; background:#e03131; font-size:8px; padding:1px 4px; border-radius:6px; }
+  .p-chip .streak-badge { position:absolute; top:-5px; left:-5px; background:#e8590c; font-size:8px; padding:1px 4px; border-radius:6px; font-weight:700; }
 
   /* ---------- 보드 ---------- */
   .board-wrap { width:100%; display:flex; justify-content:center; margin-bottom:8px; }
@@ -101,6 +102,7 @@
   .target-list button { width:100%; text-align:left; margin-top:6px; padding:10px; border:none; border-radius:8px; background:#2a2e35; color:#fff; font-size:13px; }
   .modal input[type=number] { width:100%; padding:9px; border-radius:8px; border:1px solid #3a3d43; background:#14161a; color:#fff; margin:8px 0; font-size:14px; }
   .modal button.wide { width:100%; padding:11px; border:none; border-radius:8px; background:#3b5bdb; color:#fff; font-size:13px; margin-top:6px; }
+  .modal button.wide.gamble { background:linear-gradient(135deg,#e8590c,#c92a2a); font-weight:700; }
   .modal button.wide.secondary { background:#2a2e35; }
 
   .final-rank { font-size:12.5px; padding:6px 0; border-bottom:1px solid #2a2e35; }
@@ -202,6 +204,22 @@
     border-radius:50%;
     background: radial-gradient(circle, rgba(255,212,59,0.9) 0%, rgba(255,212,59,0) 70%);
     animation: sparkleAnim 0.5s ease-out forwards;
+  }
+
+  /* ---------- AI 말풍선 ---------- */
+  @keyframes bubbleIn { from{ opacity:0; transform:translate(-50%,-90%) scale(0.8); } to{ opacity:1; transform:translate(-50%,-100%) scale(1); } }
+  .speech-bubble {
+    position:fixed; pointer-events:none; z-index:41;
+    background:#fff; color:#1a1d24; font-size:10px; font-weight:600;
+    padding:4px 8px; border-radius:10px; white-space:nowrap;
+    transform:translate(-50%,-100%);
+    animation: bubbleIn 0.2s ease-out;
+    transition: opacity 0.4s ease;
+    box-shadow:0 2px 8px rgba(0,0,0,0.3);
+  }
+  .speech-bubble::after {
+    content:''; position:absolute; left:50%; top:100%; transform:translateX(-50%);
+    border:5px solid transparent; border-top-color:#fff;
   }
 
   /* ---------- 이벤트/역전 토스트 ---------- */
@@ -616,6 +634,34 @@ function spawnSparkleAtCell(col, row){
   el.style.top = y + 'px';
   document.body.appendChild(el);
   setTimeout(()=>el.remove(), 520);
+}
+
+// AI 감정표현 말풍선 — 캐릭터 성향별 짧은 대사
+const FLAVOR_LINES = {
+  occupy: ['여긴 내가 접수!', '나쁘지 않은데?', '좋은 자리네.'],
+  bank: ['안전이 최고지.', '차곡차곡 모아야지.', '여기 넣어두면 안심이야.'],
+  golden: ['오 이게 웬 떡!', '운이 좋군!', '대박이다!'],
+  attack: ['각오해라!', '이건 못 참지.', '한 판 붙자!'],
+};
+function spawnSpeechBubble(player, category){
+  if (!player || !FLAVOR_LINES[category]) return;
+  const lines = FLAVOR_LINES[category];
+  const text = lines[Math.floor(Math.random()*lines.length)];
+
+  const rect = canvas.getBoundingClientRect();
+  const scaleX = rect.width / LOGICAL_SIZE;
+  const scaleY = rect.height / LOGICAL_SIZE;
+  const x = rect.left + (player.col*50 + 25) * scaleX;
+  const y = rect.top + (player.row*50) * scaleY;
+
+  const el = document.createElement('div');
+  el.className = 'speech-bubble';
+  el.textContent = text;
+  el.style.left = x + 'px';
+  el.style.top = y + 'px';
+  document.body.appendChild(el);
+  setTimeout(()=>{ el.classList.add('fade-out'); }, 1100);
+  setTimeout(()=>el.remove(), 1500);
 }
 
 function celebrateWin(){
@@ -1036,6 +1082,10 @@ function makePlayer(id, name, type, personality, start){
     dangerHitCount: 0,
     volatile: false,
     basePersonality: null,
+    tookDamageThisTurn: false,
+    noDamageStreak: 0,
+    bestNoDamageStreak: 0,
+    cardsUsedSet: new Set(),
   };
 }
 
@@ -1540,6 +1590,7 @@ function refresh(){
     chip.className = 'p-chip' + (p.id===currentPlayerIdx?' active':'') + (!p.alive?' dead':'');
     chip.innerHTML = `
       ${p.escapeMode?'<span class="esc">탈출</span>':''}
+      ${p.noDamageStreak>=3 ? `<span class="streak-badge">🔥${p.noDamageStreak}</span>` : ''}
       <span class="dot" style="background:${p.color}"></span>
       <span class="t">${p.time}h</span>
       <span class="n">${p.icon} ${p.name}</span>
@@ -1648,6 +1699,7 @@ function onEnterCell(player, state, col, row){
       player.hand.push('timeheist');
       playCoin();
       spawnSparkleAtCell(col, row);
+      if (player.type==='ai') spawnSpeechBubble(player, 'golden');
       log(`${player.name}: ⭐ 황금 카드칸 획득! 타임 하이스트 카드를 얻었습니다.`);
       if (player.type==='human'){
         const s = loadStats();
@@ -1687,6 +1739,7 @@ function applyDamage(player, amount){
   player.time -= dmg;
   if (dmg > 0){
     playHit();
+    player.tookDamageThisTurn = true;
     if (player.type === 'human'){
       vibrate(60);
       triggerShake();
@@ -1870,6 +1923,8 @@ function useCard(player, idx){
     applyCardEffect(player, cardId, targetPlayer);
     player.hand.splice(idx,1);
     player.cardUsedThisTurn = true;
+    if (!player.cardsUsedSet) player.cardsUsedSet = new Set();
+    player.cardsUsedSet.add(cardId);
     refresh();
     if (interactiveStepIdx === 4) advanceInteractiveStep();
   };
@@ -1997,7 +2052,8 @@ document.getElementById('bankBtn').addEventListener('click', ()=>{
   const player = players[currentPlayerIdx];
   const state = cellStates[cellKey(player.col,player.row)];
   if (state.type!=='BANK' || player.actionUsedThisTurn) return;
-  showAmountModal(player.time, (amount)=>{
+
+  const onDeposit = (amount)=>{
     if (amount<=0 || amount>player.time) return;
     player.time -= amount;
     let credited = amount;
@@ -2012,7 +2068,31 @@ document.getElementById('bankBtn').addEventListener('click', ()=>{
     checkElimination(player);
     refresh();
     if (interactiveStepIdx === 3) advanceInteractiveStep();
-  });
+  };
+
+  const onGamble = (amount)=>{
+    if (amount<=0 || amount>player.time) return;
+    player.time -= amount;
+    player.actionUsedThisTurn = true;
+    const win = Math.random() < 0.5;
+    if (win){
+      player.time += amount*2;
+      playCoin();
+      vibrate([40,40,60]);
+      showEventToast(LANG==='en' ? 'Jackpot!' : '대박!', LANG==='en' ? `Doubled ${amount}h!` : `${amount}시간이 두 배가 됐어요!`);
+      log(`${player.name}: 🎲 도박 성공! ${amount}시간 → ${amount*2}시간 (${player.time}h)`);
+    } else {
+      playHit();
+      vibrate(80);
+      log(`${player.name}: 🎲 도박 실패... ${amount}시간을 잃었습니다 (${player.time}h)`);
+    }
+    checkEscapeModeEnter(player);
+    checkElimination(player);
+    refresh();
+    if (interactiveStepIdx === 3) advanceInteractiveStep();
+  };
+
+  showAmountModal(player.time, onDeposit, onGamble);
 });
 
 document.getElementById('restBtn').addEventListener('click', ()=>{
@@ -2076,14 +2156,15 @@ function showTargetModal(title, targets, onChoose){
   });
 }
 
-function showAmountModal(max, onConfirm){
+function showAmountModal(max, onConfirm, onGamble){
   uiLocked = true;
   modalRoot.innerHTML = `
     <div class="overlay">
       <div class="modal">
         <h3>예치할 시간 (최대 ${max})</h3>
         <input type="number" id="amountInput" min="0" max="${max}" value="${Math.min(max,5)}" inputmode="numeric">
-        <button class="wide" id="amountConfirm">예치하기</button>
+        <button class="wide" id="amountConfirm">안전하게 예치하기</button>
+        ${onGamble ? `<button class="wide gamble" id="amountGamble">🎲 더블 or 낫싱 (50%)</button>` : ''}
         <button class="wide secondary" id="amountCancel">취소</button>
       </div>
     </div>`;
@@ -2091,6 +2172,12 @@ function showAmountModal(max, onConfirm){
     const val = parseInt(document.getElementById('amountInput').value,10) || 0;
     modalRoot.innerHTML=''; uiLocked=false; onConfirm(val);
   };
+  if (onGamble){
+    document.getElementById('amountGamble').onclick = ()=>{
+      const val = parseInt(document.getElementById('amountInput').value,10) || 0;
+      modalRoot.innerHTML=''; uiLocked=false; onGamble(val);
+    };
+  }
   document.getElementById('amountCancel').onclick = ()=>{ modalRoot.innerHTML=''; uiLocked=false; };
 }
 
@@ -2117,6 +2204,18 @@ function showTrapChoiceModal(onChoose){
    12. 턴 진행
    ============================================================ */
 function resetTurnFlags(player){
+  // 무피해 스트릭 계산 (이번 턴에 피해를 안 입었으면 +1, 입었으면 리셋)
+  if (player.tookDamageThisTurn){
+    player.noDamageStreak = 0;
+  } else {
+    player.noDamageStreak += 1;
+    player.bestNoDamageStreak = Math.max(player.bestNoDamageStreak, player.noDamageStreak);
+    if (player.type==='human' && player.noDamageStreak===3){
+      showEventToast(LANG==='en' ? 'Hot streak!' : '핫스트릭!', LANG==='en' ? '3 turns without damage' : '3턴 연속 무피해');
+    }
+  }
+  player.tookDamageThisTurn = false;
+
   player.movesThisTurn = 0;
   player.cardUsedThisTurn = false;
   player.actionUsedThisTurn = false;
@@ -2254,6 +2353,9 @@ function startTurnTimer(){
     if (uiLocked) return; // 모달(전투 선택 등) 응답 대기 중에는 카운트다운 일시정지
     turnTimerSeconds--;
     updateTurnTimerUI();
+    if (turnTimerSeconds>0 && turnTimerSeconds<=5){
+      playTone(220, 0.08, 'sine', 0.12, 180); // 긴박한 하트비트 틱
+    }
     if (turnTimerSeconds<=0){
       stopTurnTimer();
       handleTurnTimeout();
@@ -2428,6 +2530,7 @@ function aiTakeTurn(ai){
   const choice = candidates[0];
 
   if (choice.action==='attack'){
+    spawnSpeechBubble(ai, 'attack');
     startAttack(ai, choice.target);
     endAiTurnAfterDelay();
   } else if (choice.action==='occupy'){
@@ -2439,6 +2542,7 @@ function aiTakeTurn(ai){
       curState.occupiedBy = ai.id;
       curState.trap = ['trap','empty','reward'][Math.floor(Math.random()*3)];
       spawnSparkleAtCell(ai.col, ai.row);
+      spawnSpeechBubble(ai, 'occupy');
       log(`${ai.name}: 🏢 건물 점령${wasEnemy?' (탈환)':''}, -${cost}시간`);
       if (ai.hand.length<3){ const c=drawRandomCard(); ai.hand.push(c); playCard(); log(`${ai.name}: 점령 보상 카드 획득`); }
       checkElimination(ai);
@@ -2450,6 +2554,7 @@ function aiTakeTurn(ai){
       ai.time -= amount;
       const credited = activeEvent==='BANK_CLOSED' ? Math.floor(amount/2) : amount;
       ai.bankedTime += credited;
+      spawnSpeechBubble(ai, 'bank');
       log(`${ai.name}: 🏦 ${amount}시간 예치${activeEvent==='BANK_CLOSED' ? ` (은행폐쇄로 ${credited}시간만 저장)` : ''}`);
       checkEscapeModeEnter(ai);
       checkElimination(ai);
@@ -2559,11 +2664,21 @@ function endGame(){
   recordGameResult(scored);
 
   const humanWon = scored[0].p.id === 0;
+  const humanEntry = scored.find(x=>x.p.id===0);
+  const humanRank = scored.findIndex(x=>x.p.id===0) + 1;
+  let title;
+  if (humanWon && gap>=15) title = LANG==='en' ? 'Time Tyrant' : '시간의 폭군';
+  else if (humanWon && gap<=3) title = LANG==='en' ? 'Narrow Winner' : '간발의 승자';
+  else if (humanWon) title = LANG==='en' ? 'Time Master' : '시간의 지배자';
+  else if (!humanEntry.p.alive) title = LANG==='en' ? 'Back to the Drawing Board' : '다음엔 더 신중하게';
+  else if (humanRank===scored.length) title = LANG==='en' ? 'Underdog' : '고군분투';
+  else title = LANG==='en' ? 'Tenacious Survivor' : '끈질긴 생존자';
 
   log('=== 게임 종료 ===');
   let html = `<div class="overlay"><div class="modal">
     <h3>🏆 게임 종료 — 최종 순위</h3>
-    <div style="font-size:12.5px; color:#ffd43b; margin-bottom:10px;">${flavor}</div>`;
+    <div style="font-size:12.5px; color:#ffd43b; margin-bottom:4px;">${flavor}</div>
+    <div style="font-size:13px; color:#4dabf7; font-weight:700; margin-bottom:10px;">${LANG==='en'?'Your title: ':'당신의 칭호: '}${title}</div>`;
   scored.forEach((s,i)=>{
     const winnerStyle = i===0 ? 'background:rgba(255,212,59,0.08); border-radius:8px; padding:6px 8px; margin:0 -8px 4px;' : '';
     html += `<div class="final-rank" style="${winnerStyle}"><b>${i+1}위</b> ${s.p.icon} ${s.p.name} — 총 ${s.total}점
@@ -2700,7 +2815,7 @@ const STATS_KEY = 'time24_stats_v1';
 function loadStats(){
   let s = null;
   try { s = JSON.parse(localStorage.getItem(STATS_KEY)); } catch(e){}
-  return s || { winStreak:0, totalWins:0, gamesPlayed:0, trapEncounters:0, goldenPickups:0, unlocked:[], history:[] };
+  return s || { winStreak:0, totalWins:0, gamesPlayed:0, trapEncounters:0, goldenPickups:0, unlocked:[], history:[], bestStreakEver:0, maxCardsUsedInGame:0, gamblerWins:0 };
 }
 function saveStats(s){
   try { localStorage.setItem(STATS_KEY, JSON.stringify(s)); } catch(e){}
@@ -2710,10 +2825,14 @@ const ACHIEVEMENTS = [
   { id:'streak3', text:'무패 3연승', textEn:'3 wins in a row', check:(s)=>s.winStreak>=3 },
   { id:'trap5', text:'함정 5회 마주치기', textEn:'Encounter 5 traps', check:(s)=>s.trapEncounters>=5 },
   { id:'golden3', text:'황금 카드칸 3번 획득', textEn:'Collect 3 golden tiles', check:(s)=>s.goldenPickups>=3 },
+  { id:'noDamage5', text:'5턴 연속 무피해 달성', textEn:'5 turns without damage in a row', check:(s)=>s.bestStreakEver>=5 },
+  { id:'gamblerBeat', text:'도박꾼이 낀 게임에서 승리', textEn:'Win a game with the Gambler AI', check:(s)=>s.gamblerWins>=1 },
+  { id:'cardMaster', text:'한 게임에서 카드 4종 이상 사용', textEn:'Use 4+ different cards in one game', check:(s)=>s.maxCardsUsedInGame>=4 },
 ];
 
 function recordGameResult(scored){
   const s = loadStats();
+  const human = players[0];
   const humanRank = scored.findIndex(x=>x.p.id===0) + 1;
   const humanScore = scored.find(x=>x.p.id===0)?.total || 0;
   const won = humanRank === 1;
@@ -2722,6 +2841,11 @@ function recordGameResult(scored){
   if (won){ s.totalWins += 1; s.winStreak += 1; } else { s.winStreak = 0; }
   s.history.unshift({ date: new Date().toISOString().slice(0,10), rank: humanRank, score: humanScore });
   s.history = s.history.slice(0,10);
+
+  s.bestStreakEver = Math.max(s.bestStreakEver||0, human.bestNoDamageStreak||0);
+  s.maxCardsUsedInGame = Math.max(s.maxCardsUsedInGame||0, human.cardsUsedSet ? human.cardsUsedSet.size : 0);
+  const hadGambler = players.some(p=>p.type==='ai' && p.volatile);
+  if (won && hadGambler) s.gamblerWins = (s.gamblerWins||0) + 1;
 
   ACHIEVEMENTS.forEach(a=>{
     if (!s.unlocked.includes(a.id) && a.check(s)){
